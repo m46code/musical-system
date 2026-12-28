@@ -1,0 +1,81 @@
+name: Build SpectralSuite VST3 Portable (Windows x64)
+
+on:
+  workflow_dispatch:
+
+env:
+  CMAKE_BUILD_TYPE: Release
+  BUILD_DIR: build-win64
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup CMake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '3.29.x'
+
+      - name: Install NSIS via Chocolatey
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Configure CMake (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -S . -B $env:BUILD_DIR -G "Visual Studio 17 2022" -A x64 `
+            -DSPECTRALSUITE_FETCH_JUCE=ON `
+            -DSPECTRALSUITE_BUILD_TESTS=ON
+
+      - name: Build SpectralQ4 & PitchCraft VST3 (Release)
+        shell: pwsh
+        run: |
+          cmake --build $env:BUILD_DIR --config Release --parallel
+
+      - name: Run DSP & Portable Storage Unit Tests
+        shell: pwsh
+        run: |
+          ctest --test-dir $env:BUILD_DIR -C Release --output-on-failure
+
+      - name: Stage NSIS Portable Payload
+        shell: pwsh
+        run: |
+          $payload = "installer\payload-win-x64"
+          New-Item -ItemType Directory -Force -Path $payload | Out-Null
+
+          $sq4 = Get-ChildItem -Path "$env:BUILD_DIR\plugins\SpectralQ4" -Recurse -Directory -Filter "SpectralQ4.vst3" | Select-Object -First 1
+          $pc  = Get-ChildItem -Path "$env:BUILD_DIR\plugins\PitchCraft" -Recurse -Directory -Filter "PitchCraft.vst3" | Select-Object -First 1
+
+          if (-not $sq4) { throw "SpectralQ4.vst3 bundle not found!" }
+          if (-not $pc)  { throw "PitchCraft.vst3 bundle not found!" }
+
+          Copy-Item -Path $sq4.FullName -Destination "$payload\SpectralQ4.vst3" -Recurse -Force
+          Copy-Item -Path $pc.FullName  -Destination "$payload\PitchCraft.vst3" -Recurse -Force
+
+          @(
+            "SpectralSuite Portable (SpectralQ4 + PitchCraft) [win-x64]",
+            "==========================================================",
+            "Оба плагина работают полностью портативно:",
+            "- Настройки, пресеты и кеш SpectralQ4 хранятся в SpectralQ4_Data\",
+            "- Настройки, пресеты и кеш PitchCraft хранятся в PitchCraft_Data\",
+            "- В реестр Windows, %AppData%, %LocalAppData% и Documents ничего не записывается."
+          ) | Set-Content -Path "$payload\PORTABLE_INFO_RU.txt" -Encoding UTF8
+
+      - name: Build SpectralSuite_Portable_Setup_win_x64.exe (NSIS)
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /DARCH=x64 /DPAYLOAD_DIR=payload-win-x64 installer\SpectralSuite_Portable.nsi
+          if (-not (Test-Path "installer\SpectralSuite_Portable_Setup_win_x64.exe")) {
+            throw "SpectralSuite_Portable_Setup_win_x64.exe was not generated!"
+          }
+
+      - name: Upload Portable Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpectralSuite_Portable_Setup_win_x64
+          path: installer/SpectralSuite_Portable_Setup_win_x64.exe
+          if-no-files-found: error
